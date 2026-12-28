@@ -41,8 +41,9 @@ zig cc -target x86-windows-gnu -O2 -shared -s -Wall ^
     -o visique_cursor.dll visique_cursor.c visique_cursor.def -luser32
 ```
 
-The build is deterministic if run in the source folder with exactly this command. A
-different output path can change the 4-byte timestamp at offset `0x80`. The patcher pins the
+The linker writes the build time into the 4-byte timestamp at offset `0x80`, so every
+build has a different SHA256. All other bytes are identical; to verify the committed DLL,
+rebuild it and compare the files without these 4 bytes. The patcher pins the
 committed `visique_cursor.dll`; after a rebuild, update `EXPECTED_DLL_SHA256` in
 `luxor_cursor.py` and the hash in the main `README.md`. Hashes of published DLLs must
 remain accepted there (`LEGACY_DLL_SHA256`), otherwise old installations cannot be
