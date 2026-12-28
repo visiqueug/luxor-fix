@@ -15,8 +15,8 @@ import sys
 import tempfile
 
 from luxor_fullscreen import assets_ready, fullscreen_status, install_fullscreen, restore_fullscreen
-from luxor_cursor import (MANIFEST_NAME as CURSOR_MANIFEST_NAME, asset_ready as cursor_asset_ready,
-                          cursor_preflight, cursor_status, install_cursor, restore_cursor)
+from luxor_cursor import (asset_ready as cursor_asset_ready, cursor_preflight, cursor_status,
+                          install_cursor, restore_cursor)
 
 # Both launcher builds contain the same call and need the same replacement, but at
 # different addresses: call [VirtualProtectEx] -> add esp,14h / push 1 / pop eax.
@@ -35,8 +35,9 @@ class GameProfile:
     patched_sha256: str
     # game.dmg shipped with this launcher; each launcher only decrypts its own.
     game_sha256: str
+    # ui2.dll build that visique_cursor.dll has been validated against.
+    ui2_sha256: str
     patches: dict  # RVA -> (expected bytes, replacement bytes)
-    cursor_supported: bool
 
 
 PROFILE_DE = GameProfile(
@@ -47,8 +48,8 @@ PROFILE_DE = GameProfile(
     unpacked_size=157264,
     patched_sha256='a14894451ca5f127a4df715bd3b00c8d0aa92379441468c202598a64e51f511a',
     game_sha256='e19d6e89d62c8766223279c5d01ffb9d4733d98ace58587792afb75b9d03787d',
+    ui2_sha256='a66fc8d6cb758aa5bd1db68723da353e6a35827c59adfe96d3d6a1fb8973362c',
     patches={0x17C0: (_CALL, _REPORT_SUCCESS), 0x17EC: (_CALL, _REPORT_SUCCESS)},
-    cursor_supported=True,
 )
 PROFILE_EN = GameProfile(
     key='en',
@@ -58,9 +59,8 @@ PROFILE_EN = GameProfile(
     unpacked_size=160336,
     patched_sha256='9d916dbf0210eafd159448ad4216e60349abbfed7a07b045fbac18340ea7e7be',
     game_sha256='4ecd19b9212a574455cf440ced57093a929198bebab1b055d95c34ceaeec14e6',
+    ui2_sha256='7bc2f53c7f2cb0fead9ed0ab013c74fbfed930b6394968dc4bc758d24b695803',
     patches={0x1643: (_CALL, _REPORT_SUCCESS), 0x166F: (_CALL, _REPORT_SUCCESS)},
-    # visique_cursor.dll only knows the ui2.dll build of the German version.
-    cursor_supported=False,
 )
 PROFILES = (PROFILE_DE, PROFILE_EN)
 
@@ -194,18 +194,19 @@ def replace_exe(exe, data, expected_sha256):
 
 
 def addons_complete(folder, profile):
-    return fullscreen_status(folder) and (not profile.cursor_supported or cursor_status(folder))
+    return fullscreen_status(folder) and cursor_status(folder, profile.ui2_sha256)
 
 
 def install_addons(folder, profile):
-    install_fullscreen(folder)
-    if profile.cursor_supported:
-        install_cursor(folder)
-        return
-    if (folder / CURSOR_MANIFEST_NAME).exists():
-        # Left over from another language version; must not stay active here.
-        restore_cursor(folder)
-    print(f'Hinweis: Cursor-Fix ist fuer "{profile.label}" noch nicht verfuegbar und wurde nicht installiert.')
+    created = install_fullscreen(folder)
+    try:
+        install_cursor(folder, profile.ui2_sha256)
+        if not addons_complete(folder, profile):
+            raise RuntimeError('Vollbild- und Cursor-Fix konnten nicht verifiziert werden.')
+    except Exception:
+        if created:
+            restore_fullscreen(folder)
+        raise
 
 
 def install(folder, upx_arg, steam_dll):
@@ -225,19 +226,17 @@ def install(folder, upx_arg, steam_dll):
     conflict = find_conflict(folder, profile)
     if conflict:
         raise RuntimeError(conflict + ' Es wird nichts veraendert.')
-    addons = 'Vollbild- und Cursor-Fix' if profile.cursor_supported else 'Vollbild-Fix'
     if state == 'patched':
         if addons_complete(folder, profile):
-            print(f'Bereits installiert: EXE, {addons}.')
+            print('Bereits installiert: EXE, Vollbild- und Cursor-Fix.')
             return
         if not assets_ready():
             raise RuntimeError('EXE ist bereits gepatcht; dgVoodoo-Paket fehlt oder ist ungueltig.')
-        if profile.cursor_supported:
-            if not cursor_asset_ready():
-                raise RuntimeError('EXE ist bereits gepatcht; visique_cursor.dll fehlt oder ist ungueltig.')
-            cursor_preflight(folder)
+        if not cursor_asset_ready():
+            raise RuntimeError('EXE ist bereits gepatcht; visique_cursor.dll fehlt oder ist ungueltig.')
+        cursor_preflight(folder, profile.ui2_sha256)
         install_addons(folder, profile)
-        print(f'ERFOLG: {addons} nachinstalliert. EXE blieb unveraendert.')
+        print('ERFOLG: Vollbild- und Cursor-Fix nachinstalliert oder aktualisiert. EXE blieb unveraendert.')
         return
     if len(original) != profile.original_size:
         raise ValueError(f'Nicht unterstuetzte Originaldatei ({len(original)} Bytes statt {profile.original_size}). Abbruch.')
@@ -247,10 +246,9 @@ def install(folder, upx_arg, steam_dll):
     for source, dest in zip((__import__('luxor_fullscreen').asset_paths()), (folder / 'D3D8.dll', folder / 'dgVoodoo.conf')):
         if dest.exists() and sha256(source.read_bytes()) != sha256(dest.read_bytes()):
             raise RuntimeError(f'Konflikt bei {dest.name}: Datei existiert bereits und wird nicht ueberschrieben.')
-    if profile.cursor_supported:
-        if not cursor_asset_ready():
-            raise RuntimeError('visique_cursor.dll fehlt oder ist ungueltig; keine Aenderungen vorgenommen.')
-        cursor_preflight(folder)
+    if not cursor_asset_ready():
+        raise RuntimeError('visique_cursor.dll fehlt oder ist ungueltig; keine Aenderungen vorgenommen.')
+    cursor_preflight(folder, profile.ui2_sha256)
     upx = find_upx(upx_arg)
     data, offsets = patch_unpacked(unpack_exe(original, upx), profile)
     # Preflight Steam.dll, if absent; never download or overwrite it.

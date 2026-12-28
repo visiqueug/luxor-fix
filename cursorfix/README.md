@@ -13,10 +13,23 @@ through `luxor.ini` (`GraphicsAPI_1=visique_cursor.dll`) and forwards
 - The window procedure chain (game → dgVoodoo) is never modified. An earlier
   subclassing prototype recursed with dgVoodoo's own subclass and crashed
   (`0xC000041D`).
-- Offsets are only valid for `ui2.dll` timestamp `0x42CB840F` / image size `0x2E000`
-  (Luxor 1.0.5.34, German Steam version). Any other build: forwarding only, cursor
-  untouched. The English Steam version ships a different build (`0x42667674`), so the
-  patcher does not install this DLL there.
+- One DLL supports two `ui2.dll` builds, listed in `g_builds` in `visique_cursor.c`:
+
+  | | German Steam version | English Steam version |
+  |---|---|---|
+  | Timestamp / image size | `0x42CB840F` / `0x2E000` | `0x42667674` / `0x2E000` |
+  | `g_ui` (export) | `0x28BC0` | `0x29280` |
+  | `topDialog` (export), contains `+0x2C` | `0xAA50` | `0xBF90` |
+  | Name copy in `allocWidget`, contains `+0x1C` | `0xE618` | `0xF978` |
+
+  The structure offsets are the same in both builds, but were read from the code of
+  each build. The DLL compares all of these values, including the instruction bytes,
+  with the loaded module. If anything differs, it only forwards and leaves the cursor
+  untouched.
+- Game memory is read with `ReadProcessMemory`, so an invalid pointer means "no
+  dialog" instead of an access violation.
+- `visique_cursor.log` in the game folder names the detected build and every change of
+  the top dialog.
 
 ## Build
 
@@ -28,7 +41,26 @@ zig cc -target x86-windows-gnu -O2 -shared -s -Wall ^
     -o visique_cursor.dll visique_cursor.c visique_cursor.def -luser32
 ```
 
-The build is deterministic for the same output path, but the path is embedded,
-so a build in another directory yields a different SHA256. The patcher pins the
+The build is deterministic if run in the source folder with exactly this command. A
+different output path can change the 4-byte timestamp at offset `0x80`. The patcher pins the
 committed `visique_cursor.dll`; after a rebuild, update `EXPECTED_DLL_SHA256` in
-`luxor_cursor.py` and the hash in `README_TEST.txt`.
+`luxor_cursor.py` and the hash in the main `README.md`. Hashes of published DLLs must
+remain accepted there (`LEGACY_DLL_SHA256`), otherwise old installations cannot be
+updated or restored.
+
+## Test without the game
+
+`test_cursor.c` loads the original `core.dll` and `ui2.dll`, lets the game's own code
+create and stack the dialogs, and checks whether the cursor is hidden. A small window
+appears under the mouse pointer for a few seconds; do not move the mouse meanwhile.
+It does not cover the launcher, Direct3D or dgVoodoo.
+
+```
+mkdir harness
+zig cc -target x86-windows-gnu -O2 -shared -s -DSTUB -o harness/gfx2d_dx8.dll test_cursor.c stub.def
+zig cc -target x86-windows-gnu -O2 -s -Wno-incompatible-function-pointer-types ^
+    -o harness/test_cursor.exe test_cursor.c -luser32
+```
+
+`stub.def` is `visique_cursor.def` with `LIBRARY gfx2d_dx8`. Set `LUXOR_CURSOR_TEST` to
+the `harness` folder and run the tests as described in the main `README.md`.

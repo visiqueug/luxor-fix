@@ -12,10 +12,13 @@
  * Both run on the game's main thread (Platform::MessagePump dispatches all
  * thread messages), so ui2 state is only read from the thread that owns it.
  *
- * Offsets verified statically for Luxor 1.0.5.34 (Steam):
- *   ui2.dll  g_ui -> uiSubsystem*, [ui+0x2C] -> dialog stack node,
- *            [node] -> uiDialog*, widget name char[] at +0x1C
- * Any other ui2.dll build disables the cursor logic (forwarding only).
+ * Two ui2.dll builds are supported, German and English Steam version. Both use
+ *   g_ui -> uiSubsystem*, [ui+0x2C] -> dialog stack node,
+ *   [node] -> uiDialog*, widget name char[32] at +0x1C
+ * This was derived from the code of each build separately. Before the cursor
+ * logic is armed, the loaded module must match one entry of g_builds including
+ * the instructions that contain these offsets. Any other ui2.dll build disables
+ * the cursor logic (forwarding only).
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -23,14 +26,34 @@
 #include <stdio.h>
 #include <string.h>
 
-#define UI2_TIMESTAMP   0x42cb840fu
-#define UI2_IMAGESIZE   0x2e000u
 #define OFS_DIALOG_TOP  0x2C
 #define OFS_WIDGET_NAME 0x1C
+#define WIDGET_NAME_LEN 0x20
 #define TIMER_MS        100
 
 typedef void *(__stdcall *CreateGfxFn)(void);
 typedef HWND (__cdecl *GetWindowFn)(void);
+
+typedef struct {
+    const char *label;
+    DWORD timestamp, imageSize;
+    DWORD rvaUi;         /* exported ?g_ui@@3PAVuiSubsystem@@A */
+    DWORD rvaTopDialog;  /* exported ?topDialog@uiSubsystem@@QAEPAVuiDialog@@XZ */
+    DWORD rvaNameCopy;   /* inside uiWidget::allocWidget: strncpy(w + 0x1C, name, 0x20) */
+    BYTE nameCopy[7];
+} Ui2Build;
+
+static const Ui2Build g_builds[] = {
+    { "German Steam version", 0x42cb840f, 0x2e000, 0x28bc0, 0xaa50, 0xe618,
+      { 0x6a, 0x20, 0x52, 0x8d, 0x46, 0x1c, 0x50 } },
+    { "English Steam version", 0x42667674, 0x2e000, 0x29280, 0xbf90, 0xf978,
+      { 0x6a, 0x20, 0x8d, 0x46, 0x1c, 0x52, 0x50 } },
+};
+
+/* topDialog(): mov eax,[ecx+2Ch]; test eax,eax; jnz +1; ret; mov eax,[eax]; ret */
+static const BYTE g_topDialogCode[11] = {
+    0x8b, 0x41, OFS_DIALOG_TOP, 0x85, 0xc0, 0x75, 0x01, 0xc3, 0x8b, 0x00, 0xc3
+};
 
 static HMODULE g_self;
 static CreateGfxFn g_realCreate;
@@ -39,7 +62,7 @@ static void **g_uiPtr;
 static HHOOK g_hook;
 static int g_armed;
 static int g_inGame = -1;
-static char g_lastName[64];
+static char g_lastName[WIDGET_NAME_LEN];
 static FILE *g_log;
 
 static void vqlog(const char *fmt, ...)
@@ -60,25 +83,49 @@ static void vqlog(const char *fmt, ...)
     fflush(g_log);
 }
 
-static int ui2_supported(HMODULE ui2)
+/* Returns the matching build only if every check on the loaded module passes. */
+static const Ui2Build *identify_ui2(HMODULE ui2)
 {
-    IMAGE_DOS_HEADER *dos = (IMAGE_DOS_HEADER *)ui2;
-    IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)((BYTE *)ui2 + dos->e_lfanew);
-    vqlog("ui2.dll timestamp=0x%08lx size=0x%lx",
-          (unsigned long)nt->FileHeader.TimeDateStamp,
-          (unsigned long)nt->OptionalHeader.SizeOfImage);
-    return nt->FileHeader.TimeDateStamp == UI2_TIMESTAMP &&
-           nt->OptionalHeader.SizeOfImage == UI2_IMAGESIZE;
+    BYTE *base = (BYTE *)ui2;
+    IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
+    DWORD timestamp = nt->FileHeader.TimeDateStamp;
+    DWORD size = nt->OptionalHeader.SizeOfImage;
+    vqlog("ui2.dll timestamp=0x%08lx size=0x%lx", (unsigned long)timestamp, (unsigned long)size);
+    for (unsigned i = 0; i < sizeof g_builds / sizeof *g_builds; i++) {
+        const Ui2Build *b = &g_builds[i];
+        if (b->timestamp != timestamp || b->imageSize != size) continue;
+        if ((BYTE *)GetProcAddress(ui2, "?g_ui@@3PAVuiSubsystem@@A") != base + b->rvaUi ||
+            (BYTE *)GetProcAddress(ui2, "?topDialog@uiSubsystem@@QAEPAVuiDialog@@XZ") != base + b->rvaTopDialog ||
+            memcmp(base + b->rvaTopDialog, g_topDialogCode, sizeof g_topDialogCode) != 0 ||
+            memcmp(base + b->rvaNameCopy, b->nameCopy, sizeof b->nameCopy) != 0) {
+            vqlog("ui2.dll looks like the %s, but its code differs", b->label);
+            return NULL;
+        }
+        vqlog("ui2.dll build: %s", b->label);
+        return b;
+    }
+    return NULL;
 }
 
-/* Returns the name of the top-most dialog, or NULL. Main thread only. */
-static const char *top_dialog_name(void)
+/* Reads game memory without faulting on an invalid address. */
+static int safe_read(const void *address, void *out, SIZE_T size)
 {
-    BYTE *ui = g_uiPtr ? (BYTE *)*g_uiPtr : NULL;
-    if (!ui) return NULL;
-    BYTE **node = *(BYTE ***)(ui + OFS_DIALOG_TOP);
-    if (!node || !*node) return NULL;
-    return (const char *)(*node + OFS_WIDGET_NAME);
+    SIZE_T done = 0;
+    return address && ReadProcessMemory(GetCurrentProcess(), address, out, size, &done) && done == size;
+}
+
+/* Copies the name of the top-most dialog, "" if there is none. Main thread only. */
+static void top_dialog_name(char name[WIDGET_NAME_LEN])
+{
+    BYTE *ui, *node, *dialog;
+    if (!safe_read(g_uiPtr, &ui, sizeof ui) || !ui ||
+        !safe_read(ui + OFS_DIALOG_TOP, &node, sizeof node) ||
+        !safe_read(node, &dialog, sizeof dialog) || !dialog ||
+        !safe_read(dialog + OFS_WIDGET_NAME, name, WIDGET_NAME_LEN)) {
+        name[0] = 0;
+        return;
+    }
+    name[WIDGET_NAME_LEN - 1] = 0;
 }
 
 /* True if the cursor is inside the client area of the active game window. */
@@ -96,12 +143,8 @@ static int cursor_over_game(void)
 static void CALLBACK on_timer(HWND hwnd, UINT msg, UINT_PTR id, DWORD time)
 {
     (void)hwnd; (void)msg; (void)id; (void)time;
-    const char *name = top_dialog_name();
-    char cur[64] = "";
-    if (name) {
-        strncpy(cur, name, sizeof cur - 1);
-        cur[sizeof cur - 1] = 0;
-    }
+    char cur[WIDGET_NAME_LEN];
+    top_dialog_name(cur);
     if (strcmp(cur, g_lastName) != 0) {
         vqlog("top dialog: \"%s\"", cur);
         strcpy(g_lastName, cur);
@@ -138,14 +181,15 @@ static void init_cursor_logic(void)
         vqlog("ui2.dll/core.dll not loaded - cursor logic disabled");
         return;
     }
-    if (!ui2_supported(ui2)) {
+    const Ui2Build *build = identify_ui2(ui2);
+    if (!build) {
         vqlog("unsupported ui2.dll build - cursor logic disabled");
         return;
     }
-    g_uiPtr = (void **)GetProcAddress(ui2, "?g_ui@@3PAVuiSubsystem@@A");
+    g_uiPtr = (void **)((BYTE *)ui2 + build->rvaUi);
     g_getWindow = (GetWindowFn)GetProcAddress(core, "?GetWindow@Platform@@YAPAUHWND__@@XZ");
-    if (!g_uiPtr || !g_getWindow) {
-        vqlog("required exports missing - cursor logic disabled");
+    if (!g_getWindow) {
+        vqlog("required export missing - cursor logic disabled");
         return;
     }
     HWND hwnd = g_getWindow();

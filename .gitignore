@@ -26,4 +26,5 @@
 !/cursorfix/README.md
 !/cursorfix/visique_cursor.c
 !/cursorfix/visique_cursor.def
+!/cursorfix/test_cursor.c
 !/cursorfix/visique_cursor.dll

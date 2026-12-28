@@ -2,11 +2,9 @@
 from dataclasses import dataclass
 from pathlib import Path
 
-from luxor_cursor import asset_ready as cursor_asset_ready
+from luxor_cursor import asset_ready as cursor_asset_ready, cursor_preflight
 from luxor_fix import addons_complete, find_conflict, identify, sha256
 from luxor_fullscreen import assets_ready as fullscreen_assets_ready
-
-NO_CURSOR = ' Cursor-Fix für diese Version noch nicht verfügbar.'
 
 
 @dataclass(frozen=True)
@@ -18,8 +16,8 @@ class GameState:
     detail: str | None = None
 
 
-def assets_ready(profile):
-    return fullscreen_assets_ready() and (not profile.cursor_supported or cursor_asset_ready())
+def assets_ready():
+    return fullscreen_assets_ready() and cursor_asset_ready()
 
 
 def evaluate(folder):
@@ -39,24 +37,19 @@ def evaluate(folder):
 
     backup = folder / 'LUXOR.exe.backup'
     can_restore = backup.is_file() and sha256(backup.read_bytes()) == profile.original_sha256
-    assets = assets_ready(profile)
+    if state == 'patched' and addons_complete(folder, profile):
+        return GameState(f'{profile.label}: EXE, Vollbild- und Cursor-Fix installiert.', False, can_restore, digest)
+    if not assets_ready():
+        text = 'erkannt' if state == 'original' else 'EXE gepatcht'
+        return GameState(f'{profile.label}: {text}. dgVoodoo- oder Cursor-Dateien fehlen (README).',
+                         False, can_restore, digest)
+    try:
+        cursor_preflight(folder, profile.ui2_sha256)
+    except RuntimeError as exc:
+        return GameState(f'{profile.label}: Installation nicht möglich, siehe Protokoll.',
+                         False, can_restore, digest, str(exc))
     if state == 'original':
-        can_install = assets
-        if profile.cursor_supported:
-            status = ('Originalversion erkannt. Kompatibilitäts-, Vollbild- und Cursor-Fix verfügbar.' if assets
-                      else 'Originalversion erkannt. dgVoodoo- oder Cursor-Dateien fehlen (README).')
-        else:
-            status = (f'{profile.label} erkannt. Kompatibilitäts- und Vollbild-Fix verfügbar.{NO_CURSOR}' if assets
-                      else f'{profile.label} erkannt. dgVoodoo-Dateien fehlen (README).')
+        status = f'{profile.label} erkannt. Kompatibilitäts-, Vollbild- und Cursor-Fix verfügbar.'
     else:
-        ready = addons_complete(folder, profile)
-        can_install = assets and not ready
-        if profile.cursor_supported:
-            status = ('EXE, Vollbild- und Cursor-Fix installiert.' if ready
-                      else 'EXE gepatcht. Vollbild-/Cursor-Fix kann ergänzt werden.' if assets
-                      else 'EXE gepatcht. dgVoodoo- oder Cursor-Dateien fehlen (README).')
-        else:
-            status = (f'EXE und Vollbild-Fix installiert.{NO_CURSOR}' if ready
-                      else f'EXE gepatcht. Vollbild-Fix kann ergänzt werden.{NO_CURSOR}' if assets
-                      else 'EXE gepatcht. dgVoodoo-Dateien fehlen (README).')
-    return GameState(status, can_install, can_restore, digest)
+        status = f'{profile.label}: EXE gepatcht. Vollbild-/Cursor-Fix kann ergänzt oder aktualisiert werden.'
+    return GameState(status, True, can_restore, digest)

@@ -63,8 +63,8 @@ A legitimate copy of Luxor is required.
 | Problem | Fix |
 |---|---|
 | The game does not start on current Windows (launcher hangs or exits) | Patches two instructions in the game launcher `LUXOR.exe` |
-| Fullscreen with black side bars (driver-dependent) | Installs the dgVoodoo 2 Direct3D 8 wrapper with a preconfigured `dgVoodoo.conf` |
-| The Windows mouse cursor stays visible on the playfield while playing | Installs `visique_cursor.dll`, which hides the cursor during gameplay only (menus and pause keep it). **German version only**, see [Supported versions](#supported-versions) |
+| Fullscreen with black side bars (driver-dependent) | Installs the dgVoodoo 2 Direct3D 8 wrapper with a preconfigured `dgVoodoo.conf` and starts the game in fullscreen |
+| The Windows mouse cursor stays visible on the playfield while playing | Installs `visique_cursor.dll`, which hides the cursor during gameplay only (menus and pause keep it). |
 
 ## How to use
 
@@ -87,12 +87,12 @@ Installation only proceeds if every precondition is met; otherwise nothing is ch
 |---|---|
 | `LUXOR.exe` | Replaced by an unpacked copy with two patched instructions. The original is kept as `LUXOR.exe.backup`. |
 | `D3D8.dll`, `dgVoodoo.conf` | Added (dgVoodoo 2.87.5). Existing different files are never overwritten. |
-| `visique_cursor.dll` | Added (German version only). |
-| `luxor.ini` | German version only. Two lines changed: `GraphicsAPI_1=visique_cursor.dll`, `GraphicsAPI_2=gfx2d_dx8.dll`. The original is kept as `luxor.ini.visique-backup`. |
-| `.visique_luxor_fullscreen.json`, `.visique_luxor_cursor.json` | Markers recording which files the tool created (cursor marker: German version only). |
+| `visique_cursor.dll` | Added. |
+| `luxor.ini` | Two lines changed: `GraphicsAPI_1=visique_cursor.dll`, `GraphicsAPI_2=gfx2d_dx8.dll`. `Fullscreen=0` is set to `1` once; if you later choose windowed mode in the game options, it stays that way. The original is kept as `luxor.ini.visique-backup`. |
+| `.visique_luxor_fullscreen.json`, `.visique_luxor_cursor.json` | Markers recording which files the tool created. |
 | `Steam.dll` | Copied from your own Steam installation only if it is missing. |
 
-**Restore** puts back the original `LUXOR.exe`, reverts the two `luxor.ini` lines (settings written by the game itself are kept), and removes only the files the tool created that are still unchanged. Backups are kept. A copied `Steam.dll` is not removed.
+**Restore** puts back the original `LUXOR.exe`, reverts these `luxor.ini` lines (settings written by the game itself are kept), and removes only the files the tool created that are still unchanged. Backups are kept. A copied `Steam.dll` is not removed.
 
 ## Supported versions
 
@@ -105,13 +105,14 @@ Two launcher builds of the Steam release are supported. Each has its own validat
 | Patched SHA-256 | `a14894451ca5f127a4df715bd3b00c8d0aa92379441468c202598a64e51f511a` | `9d916dbf0210eafd159448ad4216e60349abbfed7a07b045fbac18340ea7e7be` |
 | Patched size | 157,264 bytes | 160,336 bytes |
 | Patched addresses (RVA) | `0x17C0`, `0x17EC` | `0x1643`, `0x166F` |
-| Launcher fix | Yes | Yes, game start not yet tested |
-| Fullscreen fix | Yes | Yes, not yet tested in game |
-| Cursor fix | Yes | **Not available yet** |
+| Supported `ui2.dll` (SHA-256) | `a66fc8d6cb758aa5bd1db68723da353e6a35827c59adfe96d3d6a1fb8973362c` | `7bc2f53c7f2cb0fead9ed0ab013c74fbfed930b6394968dc4bc758d24b695803` |
+| Launcher, fullscreen and cursor fix | Yes | Yes, not yet tested in the running game |
 
 English support is in development and not part of the published v0.3.0 download.
 
-The cursor fix depends on the exact `ui2.dll` build, and the English version ships a different one. The tool therefore does not install the cursor fix for the English version and says so in its status line.
+Both versions get the same components and the same configuration. The cursor fix depends on the exact `ui2.dll` build, so the tool checks its hash before installing, and `visique_cursor.dll` checks the loaded module again at runtime.
+
+An existing v0.3.0 installation is recognized. Installing again replaces its `visique_cursor.dll` with the current one.
 
 Unknown versions are rejected without changes. The result is compared with the expected SHA-256 before the original file is replaced.
 
@@ -120,12 +121,12 @@ Unknown versions are rejected without changes. The result is compared with the e
 ## Technical background
 
 - **Launcher:** The UPX-packed launcher creates the game process suspended and changes its memory protection with `VirtualProtectEx`. On current Windows this call fails: the German launcher retries forever, the English one ends the game process. The patch replaces two calls (RVA `0x17C0` and `0x17EC` in the German build, `0x1643` and `0x166F` in the English build; `FF 15 04 B1 41 00` → `83 C4 14 6A 01 58`) so they report success; the surrounding read/write operations are unchanged.
-- **Graphics:** Without a wrapper the game switches the display to 800×600 in exclusive fullscreen, which shows black side bars depending on the graphics driver. dgVoodoo renders through Direct3D 11/12 and scales the image to the full screen without side bars, confines the mouse to the game window, and defers the mode switch until the game has initialized (`DeferredScreenModeSwitch = true`). The watermark is disabled.
-- **Cursor:** Luxor 1 never hides the Windows cursor itself and contains no custom cursor graphic. `visique_cursor.dll` is loaded by the game as its graphics API, forwards to the original `gfx2d_dx8.dll` unchanged, and hides the cursor while the in-game dialog `Game` is on top. It does not modify the game's window procedure. Details: [`cursorfix/README.md`](cursorfix/README.md).
+- **Graphics:** Without a wrapper the game switches the display to 800×600 in exclusive fullscreen, which shows black side bars depending on the graphics driver. dgVoodoo renders through Direct3D 11/12 and scales the image to the full screen without side bars, confines the mouse to the game window, and defers the mode switch until the game has initialized (`DeferredScreenModeSwitch = true`). The watermark is disabled. dgVoodoo follows the screen mode requested by the game (`AppControlledScreenMode = true`), which the game reads from `Fullscreen` in `luxor.ini`. The English version ships with `Fullscreen=0`, so the tool sets it to `1`.
+- **Cursor:** Luxor 1 never hides the Windows cursor itself and contains no custom cursor graphic. `visique_cursor.dll` is loaded by the game as its graphics API, forwards to the original `gfx2d_dx8.dll` unchanged, and hides the cursor while the in-game dialog `Game` is on top. One DLL supports the `ui2.dll` builds of both language versions. It does not modify the game's window procedure. Details: [`cursorfix/README.md`](cursorfix/README.md).
 
 ## Limitations
 
-- The English version has only been verified statically (patch addresses, resulting file). Starting and playing the game with the patched English launcher has not been tested yet.
+- The English version has not been tested in the running game yet. Verified so far: the patched launcher file, installation and restore on game copies, and the cursor fix against the original English `ui2.dll` in a test program.
 - Tested on one Windows 11 24H2 system with AMD graphics. An earlier version containing only the launcher patch was reported to start on Windows 10. Other GPUs (NVIDIA, Intel), Windows 10 with the full fix, and multi-monitor setups have not yet been verified.
 - **Steam "Verify integrity of game files"** may restore the original `LUXOR.exe` or `luxor.ini`. Run the tool again afterwards.
 - If the game is installed under `C:\Program Files (x86)`, Windows may require running the tool as administrator to write to the game folder.
@@ -141,7 +142,7 @@ Requirements: Windows, Python 3.13, PyInstaller 6.x, and these files:
 | `tools/upx.exe` | UPX 5.2.1 | Not in the repository. `upx-5.2.1-win64/upx.exe` from `upx-5.2.1-win64.zip`: https://github.com/upx/upx/releases/tag/v5.2.1 | `d20ebe0b7b22b6be968c8c34be61f94ddea12cb11462e2cec27f548ef9574df8` |
 | `dgvoodoo/D3D8.dll` | dgVoodoo 2.87.5 Direct3D 8 | Not in the repository. `MS/x86/D3D8.dll` from `dgVoodoo2_87_5.zip`: https://github.com/dege-diosg/dgVoodoo2/releases/tag/v2.87.5 | `d03e2562178db1fcf3493fc0a0b23a465e35c55d73adb3ec095be866cd662704` |
 | `dgvoodoo/dgVoodoo.conf` | Project configuration | Repository | `aa2fe07e8180d9ff77fd1be274410e45be68fbdac3316cc08375d3210029534d` |
-| `cursorfix/visique_cursor.dll` | Built from `cursorfix/visique_cursor.c` | Repository | `119bbf21f5f4220f006131641883a6de6d08f47d0db04cd14d8533b9f888d239` |
+| `cursorfix/visique_cursor.dll` | Built from `cursorfix/visique_cursor.c` | Repository | `0dd8f61c71f42418ea8e6e6fb18d4007d585a844104c97638d9967ca15f6108c` |
 
 Run `build_windows.bat` or:
 
@@ -164,12 +165,13 @@ py luxor_fix.py --folder "C:\Program Files (x86)\Steam\steamapps\common\Luxor" -
 py -m unittest discover -s tests -v
 ```
 
-No game files are included, so the tests against the real launchers are skipped unless you point them to your own copies. The files are only read:
+No game files are included, so the tests against the real launchers are skipped unless you point them to your own copies. The files are only read or copied to temporary folders. Tests of the cursor DLL also expect the game DLLs next to the launcher:
 
 ```powershell
 $env:LUXOR_DE_EXE = "C:\path\to\german\LUXOR.exe"
 $env:LUXOR_EN_EXE = "C:\path\to\english\Luxor.exe"
 $env:LUXOR_UPX = "C:\path\to\upx.exe"   # optional, default: tools\upx.exe
+$env:LUXOR_CURSOR_TEST = "C:\path\to\harness"   # optional, see cursorfix/README.md
 ```
 
 ## Third-party components
