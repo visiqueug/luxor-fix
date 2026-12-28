@@ -9,6 +9,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from luxor_fix import install, restore
+from luxor_info import APP_VERSION, STEAM_GUIDE_URL, open_steam_guide
 from luxor_status import evaluate
 
 
@@ -170,8 +171,11 @@ class App(tk.Tk):
                  font=('Segoe UI', 16, 'bold')).pack(anchor='w')
         tk.Label(brand, text='BY VISIQUE', bg=bg, fg=yellow,
                  font=('Segoe UI', 9, 'bold')).pack(anchor='w')
-        tk.Label(header, text='v0.3.0-local-test', bg=bg, fg=muted,
-                 font=('Segoe UI', 9)).pack(side='right')
+        info = tk.Frame(header, bg=bg)
+        info.pack(side='right')
+        tk.Label(info, text=f'v{APP_VERSION}', bg=bg, fg=muted,
+                 font=('Segoe UI', 9)).pack(anchor='e')
+        self.guide_link(info, yellow, white).pack(anchor='e')
         tk.Frame(root, bg='#47444A', height=1).pack(fill='x', pady=(17, 22))
         tk.Label(root, text='Make Luxor playable again.', bg=bg, fg=white,
                  font=('Segoe UI', 22, 'bold')).pack(anchor='w')
@@ -225,6 +229,32 @@ class App(tk.Tk):
                  font=('Segoe UI', 9)).pack(side='left')
         tk.Label(footer, text='Open Source  ·  No game files included',
                  bg=bg, fg=yellow, font=('Segoe UI', 9)).pack(side='right')
+
+    def guide_link(self, parent, color, hover_color):
+        """Thumbs up, text and external-link icon that act as one link."""
+        link = tk.Frame(parent, bg=parent.cget('bg'), cursor='hand2')
+        icons, text = ('Segoe MDL2 Assets', 9), ('Segoe UI', 9)
+        labels = [tk.Label(link, text=content, font=font, fg=color, bg=link.cget('bg'), padx=0)
+                  for content, font in (('\ue8e1', icons), ('Rate our Steam guide', text), ('\ue8a7', icons))]
+        for label in labels:
+            label.pack(side='left', padx=(0 if label is labels[0] else 5, 0))
+            label.bind('<Button-1>', lambda event: self.open_guide())
+
+        def paint(foreground, style):
+            for label in labels:
+                label.configure(fg=foreground)
+            labels[1].configure(font=text + (style,))
+        link.bind('<Enter>', lambda event: paint(hover_color, 'underline'))
+        link.bind('<Leave>', lambda event: paint(color, 'normal'))
+        return link
+
+    def open_guide(self):
+        try:
+            opened = open_steam_guide()
+        except Exception:
+            opened = False
+        if not opened:
+            self.append('HINWEIS: Browser konnte nicht geöffnet werden. Steam-Guide: ' + STEAM_GUIDE_URL)
 
     def toggle_advanced(self):
         self.advanced_open = not self.advanced_open

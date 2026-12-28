@@ -2,7 +2,7 @@
 
 **Bringing a childhood classic back to life.**
 
-**Version:** 0.3.0
+**Version:** 0.3.1
 **Developed by Fabian ~ VISIQUE**
 
 ## Why I created this project

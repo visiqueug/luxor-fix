@@ -16,6 +16,7 @@
 !/luxor_fullscreen.py
 !/luxor_cursor.py
 !/luxor_gui.py
+!/luxor_info.py
 !/luxor_status.py
 !/tests/*.py
 !/VISIQUE-Luxor-Fix.spec

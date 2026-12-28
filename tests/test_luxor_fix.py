@@ -26,6 +26,7 @@ sys.path.insert(0, str(ROOT))
 import luxor_cursor
 import luxor_fix
 import luxor_fullscreen
+import luxor_info
 import luxor_status
 from luxor_fix import PROFILE_DE, PROFILE_EN, identify, sha256
 
@@ -511,6 +512,80 @@ class StatusTest(FolderTest):
         (self.game / 'LUXOR.exe.backup').write_bytes(self.de.packed)
         state = self.assert_state('gehören zu einer anderen Version', False, False)
         self.assertIn('LUXOR.exe.backup gehoert zu "Deutsche Steam-Version"', state.detail)
+
+
+class InfoTest(unittest.TestCase):
+    def test_version_is_defined_once(self):
+        self.assertRegex(luxor_info.APP_VERSION, r'^\d+\.\d+\.\d+$')
+        self.assertIn(f'**Version:** {luxor_info.APP_VERSION}\n', (ROOT / 'README.md').read_text(encoding='utf-8'))
+        self.assertNotRegex((ROOT / 'luxor_gui.py').read_text(encoding='utf-8'), r'v\d+\.\d+\.\d+')
+
+    def test_guide_opens_in_default_browser(self):
+        with mock.patch.object(luxor_info.webbrowser, 'open', return_value=True) as browser:
+            self.assertTrue(luxor_info.open_steam_guide())
+        browser.assert_called_once_with('https://steamcommunity.com/sharedfiles/filedetails/?id=3826929937')
+
+    def test_other_links_are_rejected(self):
+        with mock.patch.object(luxor_info.webbrowser, 'open') as browser:
+            for url in ('http://steamcommunity.com/x', 'https://steamcommunity.com.example.org/x',
+                        'https://example.org/steamcommunity.com', 'https://user@steamcommunity.com/x',
+                        'https://steamcommunity.com:8443/x', 'steam://url/x', 'file:///C:/x.exe', 'https://[', ''):
+                with self.subTest(url), self.assertRaises(ValueError):
+                    luxor_info.open_steam_guide(url)
+        browser.assert_not_called()
+
+
+class GuiTest(unittest.TestCase):
+    def setUp(self):
+        import tkinter
+        import luxor_gui
+        self.gui = luxor_gui
+        with mock.patch.object(luxor_gui, 'steam_folders', lambda: None):
+            try:
+                self.app = luxor_gui.App()
+            except tkinter.TclError as exc:
+                self.skipTest(f'no display: {exc}')
+        self.addCleanup(self.app.destroy)
+        # Tk only delivers generated events to mapped windows, so make it invisible instead.
+        self.app.attributes('-alpha', 0)
+        self.app.update()
+
+    def labels(self, widget=None):
+        for child in (widget or self.app).winfo_children():
+            if child.winfo_class() == 'Label':
+                yield child
+            yield from self.labels(child)
+
+    def label(self, text):
+        return next(label for label in self.labels() if label.cget('text') == text)
+
+    def test_header_shows_version(self):
+        self.label(f'v{luxor_info.APP_VERSION}')
+
+    def test_every_part_of_the_link_opens_the_guide(self):
+        link = self.label('Rate our Steam guide').master
+        self.assertEqual(str(link.cget('cursor')), 'hand2')
+        for part in link.winfo_children():
+            with mock.patch.object(luxor_info.webbrowser, 'open', return_value=True) as browser:
+                part.event_generate('<Button-1>')
+            browser.assert_called_once_with(luxor_info.STEAM_GUIDE_URL)
+
+    def test_hover_highlights_and_resets(self):
+        text = self.label('Rate our Steam guide')
+        before = text.cget('fg'), text.winfo_reqwidth()
+        self.assertEqual(before[0], '#FDCA40')
+        text.master.event_generate('<Enter>')
+        self.assertEqual((text.cget('fg'), text.winfo_reqwidth()), ('#FFFFFF', before[1]))
+        text.master.event_generate('<Leave>')
+        self.assertEqual((text.cget('fg'), text.winfo_reqwidth()), before)
+
+    def test_url_is_logged_if_no_browser_opens(self):
+        for behaviour in ({'return_value': False}, {'side_effect': OSError('no browser')}):
+            with mock.patch.object(luxor_info.webbrowser, 'open', **behaviour):
+                self.app.open_guide()
+            self.assertIn(luxor_info.STEAM_GUIDE_URL, self.app.log.get('1.0', 'end'))
+            self.app.log.configure(state='normal')
+            self.app.log.delete('1.0', 'end')
 
 
 if __name__ == '__main__':
