@@ -4,6 +4,7 @@
 No copyrighted game files are included. Requires an existing UPX executable.
 """
 import argparse
+from dataclasses import dataclass
 import hashlib
 import os
 from pathlib import Path
@@ -14,19 +15,91 @@ import sys
 import tempfile
 
 from luxor_fullscreen import assets_ready, fullscreen_status, install_fullscreen, restore_fullscreen
-from luxor_cursor import (asset_ready as cursor_asset_ready, cursor_preflight, cursor_status,
-                          install_cursor, restore_cursor)
+from luxor_cursor import (MANIFEST_NAME as CURSOR_MANIFEST_NAME, asset_ready as cursor_asset_ready,
+                          cursor_preflight, cursor_status, install_cursor, restore_cursor)
 
-EXPECTED_PACKED_SIZE = 91728
-EXPECTED_ORIGINAL_SHA256 = "334e7cc50d81500a2bf59d1592b063d1a2da43bb7f672a6ac4da60f0030747cc"
-EXPECTED_PATCHED_SHA256 = "a14894451ca5f127a4df715bd3b00c8d0aa92379441468c202598a64e51f511a"
-EXPECTED_UNPACKED_SIZE = 157264
-PATCHES = {0x17C0: (bytes.fromhex('FF 15 04 B1 41 00'), bytes.fromhex('83 C4 14 6A 01 58')),
-           0x17EC: (bytes.fromhex('FF 15 04 B1 41 00'), bytes.fromhex('83 C4 14 6A 01 58'))}
+# Both launcher builds contain the same call and need the same replacement, but at
+# different addresses: call [VirtualProtectEx] -> add esp,14h / push 1 / pop eax.
+_CALL = bytes.fromhex('FF 15 04 B1 41 00')
+_REPORT_SUCCESS = bytes.fromhex('83 C4 14 6A 01 58')
+
+
+@dataclass(frozen=True)
+class GameProfile:
+    """One explicitly validated launcher build. Nothing else is ever patched."""
+    key: str
+    label: str
+    original_size: int
+    original_sha256: str
+    unpacked_size: int
+    patched_sha256: str
+    # game.dmg shipped with this launcher; each launcher only decrypts its own.
+    game_sha256: str
+    patches: dict  # RVA -> (expected bytes, replacement bytes)
+    cursor_supported: bool
+
+
+PROFILE_DE = GameProfile(
+    key='de',
+    label='Deutsche Steam-Version',
+    original_size=91728,
+    original_sha256='334e7cc50d81500a2bf59d1592b063d1a2da43bb7f672a6ac4da60f0030747cc',
+    unpacked_size=157264,
+    patched_sha256='a14894451ca5f127a4df715bd3b00c8d0aa92379441468c202598a64e51f511a',
+    game_sha256='e19d6e89d62c8766223279c5d01ffb9d4733d98ace58587792afb75b9d03787d',
+    patches={0x17C0: (_CALL, _REPORT_SUCCESS), 0x17EC: (_CALL, _REPORT_SUCCESS)},
+    cursor_supported=True,
+)
+PROFILE_EN = GameProfile(
+    key='en',
+    label='Englische Steam-Version',
+    original_size=92240,
+    original_sha256='6c49bffbaf0e803d02c5deb4fd64bb90d8ef581139cda97565eb0c8ca46a048c',
+    unpacked_size=160336,
+    patched_sha256='9d916dbf0210eafd159448ad4216e60349abbfed7a07b045fbac18340ea7e7be',
+    game_sha256='4ecd19b9212a574455cf440ced57093a929198bebab1b055d95c34ceaeec14e6',
+    patches={0x1643: (_CALL, _REPORT_SUCCESS), 0x166F: (_CALL, _REPORT_SUCCESS)},
+    # visique_cursor.dll only knows the ui2.dll build of the German version.
+    cursor_supported=False,
+)
+PROFILES = (PROFILE_DE, PROFILE_EN)
 
 
 def sha256(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def identify(digest):
+    """Return (profile, 'original' | 'patched') or (None, None) for a launcher hash."""
+    for profile in PROFILES:
+        if digest == profile.original_sha256:
+            return profile, 'original'
+        if digest == profile.patched_sha256:
+            return profile, 'patched'
+    return None, None
+
+
+def find_conflict(folder, profile):
+    """Describe why this folder does not belong to profile, or return None.
+
+    Changing the language in Steam replaces LUXOR.exe but leaves our backup behind.
+    A launcher of the other version cannot decrypt the installed game.dmg.
+    Unknown files are not a conflict here; only a match with another profile is.
+    """
+    backup = folder / 'LUXOR.exe.backup'
+    if backup.is_file():
+        owner, state = identify(sha256(backup.read_bytes()))
+        if state == 'original' and owner is not profile:
+            return (f'LUXOR.exe.backup gehoert zu "{owner.label}", die Installation zu "{profile.label}". '
+                    'Bitte die Backup-Datei in einen anderen Ordner verschieben.')
+    game = folder / 'game.dmg'
+    if game.is_file():
+        digest = sha256(game.read_bytes())
+        owner = next((p for p in PROFILES if p.game_sha256 == digest), None)
+        if owner is not None and owner is not profile:
+            return (f'game.dmg gehoert zu "{owner.label}", der Launcher zu "{profile.label}". '
+                    'Bitte die Spieldateien in Steam ueberpruefen lassen.')
+    return None
 
 
 def section_offset(data, rva):
@@ -79,6 +152,62 @@ def game_running():
         return False
 
 
+def unpack_exe(original, upx):
+    with tempfile.TemporaryDirectory(prefix='luxorfix_') as tmp:
+        working = Path(tmp) / 'LUXOR.exe'
+        working.write_bytes(original)
+        result = subprocess.run([upx, '-d', str(working)], capture_output=True, text=True, timeout=90)
+        if result.returncode:
+            raise RuntimeError('UPX-Entpacken fehlgeschlagen:\n'+result.stdout+'\n'+result.stderr)
+        return working.read_bytes()
+
+
+def patch_unpacked(unpacked, profile):
+    """Return (patched bytes, {rva: file offset}); raise unless everything matches profile."""
+    data = bytearray(unpacked)
+    if len(data) != profile.unpacked_size:
+        raise ValueError(f'Entpackte EXE hat unerwartete Groesse: {len(data)} Bytes. Abbruch.')
+    offsets = {}
+    for rva, (expected, replacement) in profile.patches.items():
+        offset = section_offset(data, rva)
+        if data[offset:offset+len(expected)] != expected:
+            raise ValueError(f'Unerwartete Bytes bei RVA 0x{rva:X}. Abbruch ohne Dateiaenderung.')
+        offsets[rva] = offset
+    for rva, (expected, replacement) in profile.patches.items():
+        offset = offsets[rva]
+        data[offset:offset+len(replacement)] = replacement
+    if sha256(data) != profile.patched_sha256:
+        raise ValueError('Gepatchte EXE hat nicht den erwarteten SHA256. Abbruch ohne Dateiaenderung.')
+    return bytes(data), offsets
+
+
+def replace_exe(exe, data, expected_sha256):
+    """Stage next to the destination, verify the written file, then replace atomically."""
+    staged = exe.with_name('LUXOR.exe.luxorfix.tmp')
+    try:
+        staged.write_bytes(data)
+        if sha256(staged.read_bytes()) != expected_sha256:
+            raise RuntimeError('Geschriebene EXE hat nicht den erwarteten SHA256. Abbruch.')
+        os.replace(staged, exe)
+    finally:
+        staged.unlink(missing_ok=True)
+
+
+def addons_complete(folder, profile):
+    return fullscreen_status(folder) and (not profile.cursor_supported or cursor_status(folder))
+
+
+def install_addons(folder, profile):
+    install_fullscreen(folder)
+    if profile.cursor_supported:
+        install_cursor(folder)
+        return
+    if (folder / CURSOR_MANIFEST_NAME).exists():
+        # Left over from another language version; must not stay active here.
+        restore_cursor(folder)
+    print(f'Hinweis: Cursor-Fix ist fuer "{profile.label}" noch nicht verfuegbar und wurde nicht installiert.')
+
+
 def install(folder, upx_arg, steam_dll):
     exe = folder / 'LUXOR.exe'
     backup = folder / 'LUXOR.exe.backup'
@@ -88,53 +217,42 @@ def install(folder, upx_arg, steam_dll):
     if game_running():
         raise RuntimeError('Luxor scheint noch zu laufen. Bitte Spiel und Debugger zuerst schliessen.')
     original = exe.read_bytes()
-    if backup.exists() and sha256(backup.read_bytes()) != EXPECTED_ORIGINAL_SHA256:
+    if backup.exists() and identify(sha256(backup.read_bytes()))[1] != 'original':
         raise RuntimeError('Vorhandenes Backup ist unbekannt. Es wird nichts veraendert.')
-    if sha256(original) == EXPECTED_PATCHED_SHA256:
-        if fullscreen_status(folder) and cursor_status(folder):
-            print('EXE, Vollbild-Fix und Cursor-Fix sind bereits installiert.')
+    profile, state = identify(sha256(original))
+    if profile is None:
+        raise ValueError('Nicht unterstuetzte LUXOR.exe (SHA256 stimmt nicht). Abbruch.')
+    conflict = find_conflict(folder, profile)
+    if conflict:
+        raise RuntimeError(conflict + ' Es wird nichts veraendert.')
+    addons = 'Vollbild- und Cursor-Fix' if profile.cursor_supported else 'Vollbild-Fix'
+    if state == 'patched':
+        if addons_complete(folder, profile):
+            print(f'Bereits installiert: EXE, {addons}.')
             return
         if not assets_ready():
             raise RuntimeError('EXE ist bereits gepatcht; dgVoodoo-Paket fehlt oder ist ungueltig.')
-        if not cursor_asset_ready():
-            raise RuntimeError('EXE ist bereits gepatcht; visique_cursor.dll fehlt oder ist ungueltig.')
-        cursor_preflight(folder)
-        install_fullscreen(folder)
-        install_cursor(folder)
-        print('ERFOLG: Vollbild- und Cursor-Fix nachinstalliert. EXE blieb unveraendert.')
+        if profile.cursor_supported:
+            if not cursor_asset_ready():
+                raise RuntimeError('EXE ist bereits gepatcht; visique_cursor.dll fehlt oder ist ungueltig.')
+            cursor_preflight(folder)
+        install_addons(folder, profile)
+        print(f'ERFOLG: {addons} nachinstalliert. EXE blieb unveraendert.')
         return
-    if sha256(original) != EXPECTED_ORIGINAL_SHA256:
-        raise ValueError('Nicht unterstuetzte LUXOR.exe (SHA256 stimmt nicht). Abbruch.')
-    if len(original) != EXPECTED_PACKED_SIZE:
-        raise ValueError(f'Nicht unterstuetzte Originaldatei ({len(original)} Bytes statt {EXPECTED_PACKED_SIZE}). Abbruch.')
+    if len(original) != profile.original_size:
+        raise ValueError(f'Nicht unterstuetzte Originaldatei ({len(original)} Bytes statt {profile.original_size}). Abbruch.')
     if not assets_ready():
         raise RuntimeError('dgVoodoo-Paket fehlt oder ist ungueltig; keine Aenderungen vorgenommen.')
     # Conflict check before changing the executable.
     for source, dest in zip((__import__('luxor_fullscreen').asset_paths()), (folder / 'D3D8.dll', folder / 'dgVoodoo.conf')):
         if dest.exists() and sha256(source.read_bytes()) != sha256(dest.read_bytes()):
             raise RuntimeError(f'Konflikt bei {dest.name}: Datei existiert bereits und wird nicht ueberschrieben.')
-    if not cursor_asset_ready():
-        raise RuntimeError('visique_cursor.dll fehlt oder ist ungueltig; keine Aenderungen vorgenommen.')
-    cursor_preflight(folder)
+    if profile.cursor_supported:
+        if not cursor_asset_ready():
+            raise RuntimeError('visique_cursor.dll fehlt oder ist ungueltig; keine Aenderungen vorgenommen.')
+        cursor_preflight(folder)
     upx = find_upx(upx_arg)
-    with tempfile.TemporaryDirectory(prefix='luxorfix_') as tmp:
-        working = Path(tmp) / 'LUXOR.exe'
-        working.write_bytes(original)
-        result = subprocess.run([upx, '-d', str(working)], capture_output=True, text=True, timeout=90)
-        if result.returncode:
-            raise RuntimeError('UPX-Entpacken fehlgeschlagen:\n'+result.stdout+'\n'+result.stderr)
-        data = bytearray(working.read_bytes())
-    if len(data) != EXPECTED_UNPACKED_SIZE:
-        raise ValueError(f'Entpackte EXE hat unerwartete Groesse: {len(data)} Bytes. Abbruch.')
-    offsets = {}
-    for rva, (expected, replacement) in PATCHES.items():
-        offset = section_offset(data, rva)
-        if data[offset:offset+len(expected)] != expected:
-            raise ValueError(f'Unerwartete Bytes bei RVA 0x{rva:X}. Abbruch ohne Dateiaenderung.')
-        offsets[rva] = offset
-    for rva, (expected, replacement) in PATCHES.items():
-        offset = offsets[rva]
-        data[offset:offset+len(replacement)] = replacement
+    data, offsets = patch_unpacked(unpack_exe(original, upx), profile)
     # Preflight Steam.dll, if absent; never download or overwrite it.
     dll_source = None
     if not dll.exists():
@@ -144,6 +262,7 @@ def install(folder, upx_arg, steam_dll):
         dll_source = next((p for p in candidates if p.is_file()), None)
         if dll_source is None:
             raise FileNotFoundError('Steam.dll fehlt im Spielordner. Gib --steam-dll "C:\\...\\Steam.dll" an.')
+    print(f'Erkannt: {profile.label}')
     print(f'Original SHA256: {sha256(original)}')
     print(f'Gepatcht SHA256: {sha256(data)}')
     print('Patchstellen:', ', '.join(f'RVA 0x{rva:X} -> Datei 0x{off:X}' for rva, off in offsets.items()))
@@ -152,18 +271,11 @@ def install(folder, upx_arg, steam_dll):
         with backup.open('xb') as handle:
             handle.write(original)
     try:
-        # os.replace is atomic within the same filesystem; stage next to the destination.
-        staged = folder / 'LUXOR.exe.luxorfix.tmp'
-        try:
-            staged.write_bytes(data)
-            os.replace(staged, exe)
-        finally:
-            staged.unlink(missing_ok=True)
+        replace_exe(exe, data, profile.patched_sha256)
         if dll_source:
             shutil.copy2(dll_source, dll)
             print(f'Steam.dll kopiert aus {dll_source}')
-        install_fullscreen(folder)
-        install_cursor(folder)
+        install_addons(folder, profile)
     except Exception:
         # Recover original if anything failed after creating the backup.
         exe.write_bytes(original)
@@ -180,16 +292,18 @@ def restore(folder):
     if not backup.is_file():
         raise FileNotFoundError('Keine LUXOR.exe.backup gefunden.')
     original = backup.read_bytes()
-    if sha256(original) != EXPECTED_ORIGINAL_SHA256:
+    profile, state = identify(sha256(original))
+    if state != 'original':
         raise ValueError('Backup entspricht nicht der erwarteten Originalversion. Abbruch.')
-    if exe.exists() and sha256(exe.read_bytes()) not in (EXPECTED_ORIGINAL_SHA256, EXPECTED_PATCHED_SHA256):
-        raise ValueError('Aktuelle LUXOR.exe ist unbekannt; Wiederherstellung verweigert.')
-    staged = folder / 'LUXOR.exe.luxorfix.tmp'
-    try:
-        staged.write_bytes(original)
-        os.replace(staged, exe)
-    finally:
-        staged.unlink(missing_ok=True)
+    installed = profile
+    if exe.exists():
+        installed, _ = identify(sha256(exe.read_bytes()))
+        if installed is None:
+            raise ValueError('Aktuelle LUXOR.exe ist unbekannt; Wiederherstellung verweigert.')
+    conflict = find_conflict(folder, installed)
+    if conflict:
+        raise RuntimeError(conflict + ' Wiederherstellung verweigert.')
+    replace_exe(exe, original, profile.original_sha256)
     restore_cursor(folder)
     restore_fullscreen(folder)
     print('Original LUXOR.exe wiederhergestellt. Backup bleibt erhalten.')

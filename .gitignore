@@ -16,6 +16,8 @@
 !/luxor_fullscreen.py
 !/luxor_cursor.py
 !/luxor_gui.py
+!/luxor_status.py
+!/tests/*.py
 !/VISIQUE-Luxor-Fix.spec
 !/build_windows.bat
 

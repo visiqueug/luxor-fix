@@ -14,7 +14,9 @@ through `luxor.ini` (`GraphicsAPI_1=visique_cursor.dll`) and forwards
   subclassing prototype recursed with dgVoodoo's own subclass and crashed
   (`0xC000041D`).
 - Offsets are only valid for `ui2.dll` timestamp `0x42CB840F` / image size `0x2E000`
-  (Luxor 1.0.5.34, Steam). Any other build: forwarding only, cursor untouched.
+  (Luxor 1.0.5.34, German Steam version). Any other build: forwarding only, cursor
+  untouched. The English Steam version ships a different build (`0x42667674`), so the
+  patcher does not install this DLL there.
 
 ## Build
 

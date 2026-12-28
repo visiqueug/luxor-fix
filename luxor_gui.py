@@ -8,14 +8,8 @@ import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from luxor_fullscreen import assets_ready as fullscreen_assets_ready, fullscreen_status
-from luxor_cursor import asset_ready as cursor_asset_ready, cursor_status
-
-
-def assets_ready():
-    return fullscreen_assets_ready() and cursor_asset_ready()
-from luxor_fix import (EXPECTED_ORIGINAL_SHA256, EXPECTED_PATCHED_SHA256,
-                       find_upx, install, restore, sha256)
+from luxor_fix import install, restore
+from luxor_status import evaluate
 
 
 # Official VISIQUE logo embedded in the GUI; no separate asset required.
@@ -270,30 +264,18 @@ class App(tk.Tk):
         self.log.configure(state='disabled')
 
     def check(self):
-        folder = Path(self.folder.get())
-        exe = folder / 'LUXOR.exe'
-        if not exe.is_file():
-            self.status.set('Keine LUXOR.exe gefunden. Bitte den richtigen Spielordner auswählen.')
-            self.install_button.configure(state='disabled')
-            self.restore_button.configure(state='disabled')
-            self.append('PRÜFUNG: Keine LUXOR.exe im gewählten Ordner gefunden.')
-            return
         try:
-            digest = sha256(exe.read_bytes())
-            if digest == EXPECTED_ORIGINAL_SHA256:
-                self.status.set('Originalversion erkannt. Kompatibilitäts-, Vollbild- und Cursor-Fix verfügbar.' if assets_ready() else 'Originalversion erkannt. dgVoodoo- oder Cursor-Dateien fehlen (README).')
-                self.install_button.configure(state='normal' if assets_ready() else 'disabled')
-            elif digest == EXPECTED_PATCHED_SHA256:
-                ready = fullscreen_status(folder) and cursor_status(folder)
-                self.status.set('EXE, Vollbild- und Cursor-Fix installiert.' if ready else 'EXE gepatcht. Vollbild-/Cursor-Fix kann ergänzt werden.' if assets_ready() else 'EXE gepatcht. dgVoodoo- oder Cursor-Dateien fehlen (README).')
-                self.install_button.configure(state='disabled' if ready or not assets_ready() else 'normal')
-            else:
-                self.status.set('Unbekannte Spielversion. Änderungen sind gesperrt.')
-                self.install_button.configure(state='disabled')
+            state = evaluate(self.folder.get())
+            self.status.set(state.status)
+            self.install_button.configure(state='normal' if state.can_install else 'disabled')
+            self.restore_button.configure(state='normal' if state.can_restore else 'disabled')
+            if state.digest is None:
+                self.append('PRÜFUNG: Keine LUXOR.exe im gewählten Ordner gefunden.')
+                return
             self.append('PRÜFUNG: ' + self.status.get())
-            self.append('SHA256: ' + digest)
-            backup = folder / 'LUXOR.exe.backup'
-            self.restore_button.configure(state='normal' if backup.is_file() and sha256(backup.read_bytes()) == EXPECTED_ORIGINAL_SHA256 and digest in (EXPECTED_ORIGINAL_SHA256, EXPECTED_PATCHED_SHA256) else 'disabled')
+            if state.detail:
+                self.append('HINWEIS: ' + state.detail)
+            self.append('SHA256: ' + state.digest)
         except OSError as exc:
             self.status.set(f'Lesefehler: {exc}')
             self.append('FEHLER: ' + str(exc))
