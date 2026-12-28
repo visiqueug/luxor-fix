@@ -515,24 +515,83 @@ class StatusTest(FolderTest):
 
 
 class InfoTest(unittest.TestCase):
+    URL = 'https://steamcommunity.com/sharedfiles/filedetails/?id=3826929937'
+    STEAM_URL = 'steam://url/CommunityFilePage/3826929937'
+
+    def click(self, url=None, start_error=None, **system):
+        """Open the guide on a simulated system. Returns the links passed to Steam and to the browser.
+
+        By default Steam is running, signed in and registered for steam:// links.
+        """
+        state = {'signed_in_steam_pid': 4711, 'process_path': sys.executable, 'protocol_program': sys.executable}
+        state.update(system)
+        with contextlib.ExitStack() as stack:
+            for name, value in state.items():
+                stack.enter_context(mock.patch.object(luxor_info, name, return_value=value))
+            steam = stack.enter_context(mock.patch.object(luxor_info.os, 'startfile', side_effect=start_error))
+            browser = stack.enter_context(mock.patch.object(luxor_info.webbrowser, 'open', return_value=True))
+            error = None
+            try:
+                self.assertTrue(luxor_info.open_steam_guide(*([] if url is None else [url])))
+            except ValueError as exc:
+                error = exc
+        self.assertEqual(error is not None, url is not None, 'only foreign URLs are rejected')
+        return [call.args for call in steam.mock_calls], [call.args for call in browser.mock_calls]
+
     def test_version_is_defined_once(self):
         self.assertRegex(luxor_info.APP_VERSION, r'^\d+\.\d+\.\d+$')
         self.assertIn(f'**Version:** {luxor_info.APP_VERSION}\n', (ROOT / 'README.md').read_text(encoding='utf-8'))
         self.assertNotRegex((ROOT / 'luxor_gui.py').read_text(encoding='utf-8'), r'v\d+\.\d+\.\d+')
 
-    def test_guide_opens_in_default_browser(self):
-        with mock.patch.object(luxor_info.webbrowser, 'open', return_value=True) as browser:
-            self.assertTrue(luxor_info.open_steam_guide())
-        browser.assert_called_once_with('https://steamcommunity.com/sharedfiles/filedetails/?id=3826929937')
+    def test_running_steam_gets_the_guide_and_the_browser_stays_closed(self):
+        self.assertEqual(self.click(), ([(self.STEAM_URL,)], []))
+
+    def test_browser_is_used_without_calling_steam(self):
+        other = str(ROOT / 'luxor_info.py')
+        for name, system in {
+            'closed, signed out or not installed': {'signed_in_steam_pid': None},
+            'process ID left over from a crash': {'process_path': None},
+            'process ID reused by another program': {'process_path': other},
+            'protocol not registered': {'protocol_program': None},
+            'protocol opens another program': {'protocol_program': other},
+            'registered program is missing': {'protocol_program': str(ROOT / 'missing' / 'steam.exe')},
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(self.click(**system), ([], [(self.URL,)]))
+
+    def test_browser_is_used_if_the_steam_call_fails(self):
+        self.assertEqual(self.click(start_error=OSError('no application')), ([(self.STEAM_URL,)], [(self.URL,)]))
 
     def test_other_links_are_rejected(self):
-        with mock.patch.object(luxor_info.webbrowser, 'open') as browser:
-            for url in ('http://steamcommunity.com/x', 'https://steamcommunity.com.example.org/x',
-                        'https://example.org/steamcommunity.com', 'https://user@steamcommunity.com/x',
-                        'https://steamcommunity.com:8443/x', 'steam://url/x', 'file:///C:/x.exe', 'https://[', ''):
-                with self.subTest(url), self.assertRaises(ValueError):
-                    luxor_info.open_steam_guide(url)
-        browser.assert_not_called()
+        for url in ('http://steamcommunity.com/sharedfiles/filedetails/?id=1',
+                    'https://steamcommunity.com.example.org/sharedfiles/filedetails/?id=1',
+                    'https://example.org/steamcommunity.com', 'https://user@steamcommunity.com/x',
+                    'https://steamcommunity.com:8443/x', 'steam://url/x', 'file:///C:/x.exe', 'https://[', '',
+                    'https://steamcommunity.com/', self.URL + '/../x', self.URL + '&x=1', self.URL + '\n',
+                    self.URL + '#x', self.URL.replace('3826929937', ''), self.URL.replace('3826929937', '0'),
+                    self.URL.replace('3826929937', '1/x'), self.URL.replace('3826929937', '\u0661')):
+            with self.subTest(url):
+                self.assertEqual(self.click(url), ([], []))
+
+    def test_registry_states(self):
+        import winreg
+        for values, expected in (((4711, 99), 4711), ((0, 0), None), ((4711, 0), None), ((0, 99), None)):
+            with self.subTest(values), mock.patch.object(winreg, 'OpenKey'), \
+                    mock.patch.object(winreg, 'QueryValueEx', side_effect=[(value, 4) for value in values]):
+                self.assertEqual(luxor_info.signed_in_steam_pid(), expected)
+        with mock.patch.object(winreg, 'OpenKey', side_effect=FileNotFoundError):
+            self.assertIsNone(luxor_info.signed_in_steam_pid())
+
+    def test_windows_queries(self):
+        """Real Windows calls, without mocks."""
+        child = subprocess.Popen([sys.executable, '-c', 'input()'], stdin=subprocess.PIPE)
+        try:
+            self.assertTrue(os.path.samefile(luxor_info.process_path(child.pid), sys.executable))
+        finally:
+            child.communicate(b'\n')
+        # The open handle in child keeps the ID valid, so this covers a process that has ended.
+        self.assertIsNone(luxor_info.process_path(child.pid))
+        self.assertIsNone(luxor_info.protocol_program('visique-not-registered'))
 
 
 class GuiTest(unittest.TestCase):
@@ -546,6 +605,11 @@ class GuiTest(unittest.TestCase):
             except tkinter.TclError as exc:
                 self.skipTest(f'no display: {exc}')
         self.addCleanup(self.app.destroy)
+        # Never open real links from here, even if Steam is running.
+        for name in ('steam_is_ready', 'os.startfile', 'webbrowser.open'):
+            patcher = mock.patch(f'luxor_info.{name}', return_value=False)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         # Tk only delivers generated events to mapped windows, so make it invisible instead.
         self.app.attributes('-alpha', 0)
         self.app.update()
@@ -569,6 +633,12 @@ class GuiTest(unittest.TestCase):
             with mock.patch.object(luxor_info.webbrowser, 'open', return_value=True) as browser:
                 part.event_generate('<Button-1>')
             browser.assert_called_once_with(luxor_info.STEAM_GUIDE_URL)
+
+    def test_link_prefers_steam(self):
+        with mock.patch.object(luxor_info, 'steam_is_ready', return_value=True):
+            self.label('Rate our Steam guide').event_generate('<Button-1>')
+        luxor_info.os.startfile.assert_called_once_with('steam://url/CommunityFilePage/3826929937')
+        luxor_info.webbrowser.open.assert_not_called()
 
     def test_hover_highlights_and_resets(self):
         text = self.label('Rate our Steam guide')

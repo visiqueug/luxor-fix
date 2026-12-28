@@ -130,6 +130,7 @@ Unknown versions are rejected without changes. The result is compared with the e
 - Tested on one Windows 11 24H2 system with AMD graphics. An earlier version containing only the launcher patch was reported to start on Windows 10. Other GPUs (NVIDIA, Intel), Windows 10 with the full fix, and multi-monitor setups have not yet been verified.
 - **Steam "Verify integrity of game files"** may restore the original `LUXOR.exe` or `luxor.ini`. Run the tool again afterwards.
 - If the game is installed under `C:\Program Files (x86)`, Windows may require running the tool as administrator to write to the game folder.
+- **Rate our Steam guide** opens the guide in the Steam client if Steam is running and signed in, otherwise in the default browser. Steam does not report whether it shows the page, so the browser only takes over if Steam is not ready or Windows rejects the call. The tool never rates anything itself.
 - Unsigned community tools may trigger Windows SmartScreen or antivirus warnings. Verify the published checksum.
 - Use at your own risk.
 
