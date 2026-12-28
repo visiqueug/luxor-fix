@@ -106,9 +106,9 @@ Two launcher builds of the Steam release are supported. Each has its own validat
 | Patched size | 157,264 bytes | 160,336 bytes |
 | Patched addresses (RVA) | `0x17C0`, `0x17EC` | `0x1643`, `0x166F` |
 | Supported `ui2.dll` (SHA-256) | `a66fc8d6cb758aa5bd1db68723da353e6a35827c59adfe96d3d6a1fb8973362c` | `7bc2f53c7f2cb0fead9ed0ab013c74fbfed930b6394968dc4bc758d24b695803` |
-| Launcher, fullscreen and cursor fix | Yes | Yes, not yet tested in the running game |
+| Launcher, fullscreen and cursor fix | Yes | Yes |
 
-English support is in development and not part of the published v0.3.0 download.
+English support was added in v0.3.1; v0.3.0 supports only the German version.
 
 Both versions get the same components and the same configuration. The cursor fix depends on the exact `ui2.dll` build, so the tool checks its hash before installing, and `visique_cursor.dll` checks the loaded module again at runtime.
 
@@ -126,8 +126,8 @@ Unknown versions are rejected without changes. The result is compared with the e
 
 ## Limitations
 
-- The English version has not been tested in the running game yet. Verified so far: the patched launcher file, installation and restore on game copies, and the cursor fix against the original English `ui2.dll` in a test program.
-- Tested on one Windows 11 24H2 system with AMD graphics. An earlier version containing only the launcher patch was reported to start on Windows 10. Other GPUs (NVIDIA, Intel), Windows 10 with the full fix, and multi-monitor setups have not yet been verified.
+- Both language versions were tested manually in the running game: launcher, fullscreen, Alt+Tab, cursor and restore. v0.3.0 was tested on Windows 11 24H2 with AMD graphics, v0.3.1 on Windows 11 26H2.
+- An earlier version containing only the launcher patch was reported to start on Windows 10. Windows 10 with the full fix, multi-monitor setups and a wider range of graphics cards have not yet been verified.
 - **Steam "Verify integrity of game files"** may restore the original `LUXOR.exe` or `luxor.ini`. Run the tool again afterwards.
 - If the game is installed under `C:\Program Files (x86)`, Windows may require running the tool as administrator to write to the game folder.
 - **Rate our Steam guide** opens the guide in the Steam client if Steam is running and signed in, otherwise in the default browser. Steam does not report whether it shows the page, so the browser only takes over if Steam is not ready or Windows rejects the call. The tool never rates anything itself.
